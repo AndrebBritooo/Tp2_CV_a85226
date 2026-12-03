@@ -1,0 +1,16 @@
+# Ambiente virtual Python
+.venv/
+
+# Cache Python
+__pycache__/
+*.pyc
+
+# Configuracoes do VS Code
+.vscode/
+
+# Modelos pre-treinados
+*.task
+*.pt
+
+# Documentos academicos
+docs/
