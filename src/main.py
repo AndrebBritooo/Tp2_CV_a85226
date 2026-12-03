@@ -1,104 +1,126 @@
+from contextlib import closing, contextmanager
+
 import cv2
+
 from gestos import DetetarGestos
 from menu import MenuVirtual
 
 
-def main():
-    # Inicializar o detetor de gestos
-    detetor = DetetarGestos()
-    
-    menu = MenuVirtual()
+NOME_JANELA = "Menu Virtual"
+INDICE_WEBCAM = 0
+CONFIANCA_MINIMA = 0.5
+INDICE_PONTA_INDICADOR = 8
+TECLA_ESC = 27
 
-    # Inicializar a webcam
-    cap = cv2.VideoCapture(0)
 
-    if not cap.isOpened():
-        print("Erro ao abrir a webcam.")
-        detetor.close()
-        cap.release()
-        return
+@contextmanager
+def configurar_webcam():
+    webcam = cv2.VideoCapture(INDICE_WEBCAM)
+    try:
+        disponivel = webcam.isOpened()
+        if not disponivel:
+            print("Erro ao abrir a webcam.")
+        yield webcam if disponivel else None
+    finally:
+        webcam.release()
 
-    # Configurar janela em fullscreen
-    cv2.namedWindow("Menu Virtual", cv2.WINDOW_NORMAL)
 
+def configurar_janela():
+    cv2.namedWindow(NOME_JANELA, cv2.WINDOW_NORMAL)
     cv2.setWindowProperty(
-        "Menu Virtual",
-        cv2.WND_PROP_FULLSCREEN,
-        cv2.WINDOW_FULLSCREEN
+        NOME_JANELA, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN
     )
 
-    try:
-        while True:
-            ret, frame = cap.read()
 
-            if not ret:
-                print("Erro ao capturar o fotograma.")
-                break
+def interpretar_gesto(resultado):
+    if resultado.gestures and resultado.gestures[0]:
+        gesto = resultado.gestures[0][0]
+        texto = f"{gesto.category_name} ({gesto.score:.0%})"
+        # A confiança limita a ação do menu. O texto é sempre apresentado.
+        if gesto.score >= CONFIANCA_MINIMA:
+            return texto, gesto.category_name
+        return texto, None
 
-            frame = cv2.flip(frame, 1)
+    if resultado.hand_landmarks:
+        return "Gesto desconhecido", None
+    return "Sem mao detetada", None
 
-            # Reconhecer gestos
-            resultado = detetor.detect(frame)
 
-            height, width = frame.shape[:2]
+def desenhar_landmarks(fotograma, pontos):
+    for posicao in pontos:
+        cv2.circle(fotograma, posicao, 5, (0, 255, 0), -1)
 
-            gesture_name = "Sem mao detetada"
 
-            # Desenhar os pontos da mao
-            if  resultado.hand_landmarks:
-                landmarks = resultado.hand_landmarks[0]
+def obter_cursor(pontos, menu_ativo):
+    if pontos is None or not menu_ativo:
+        return None
+    return pontos[INDICE_PONTA_INDICADOR]
 
-                for landmark in landmarks:
-                    x = int(landmark.x * width)
-                    y = int(landmark.y * height)
 
-                    cv2.circle(
-                        frame, (x, y), 5,
-                        (0, 255, 0), -1
-                    )
+def apresentar_informacoes(fotograma, texto_gesto):
+    cv2.putText(
+        fotograma, texto_gesto, (20, 40),
+        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2
+    )
 
-                gesture_name = "Gesto desconhecido"
 
-            # Obter nome e confianca do gesto
-            if resultado.gestures and resultado.gestures[0]:
-                gesto = resultado.gestures[0][0]
+def processar_fotograma(fotograma, detetor, menu):
+    fotograma = cv2.flip(fotograma, 1)
+    resultado = detetor.detect(fotograma)
 
-                if gesto.score >= 0.5:
-                    menu.atualizar_estado(gesto.category_name)
+    pontos = None
+    if resultado.hand_landmarks:
+        altura, largura = fotograma.shape[:2]
+        # O desenho e o cursor usam as mesmas coordenadas em píxeis.
+        pontos = [
+            (int(ponto.x * largura), int(ponto.y * altura))
+            for ponto in resultado.hand_landmarks[0]
+        ]
+        desenhar_landmarks(fotograma, pontos)
 
-                gesture_name = (
-                    f"{gesto.category_name} "
-                    f"({gesto.score:.0%})"
-                )
+    texto_gesto, gesto_aceite = interpretar_gesto(resultado)
+    if gesto_aceite is not None:
+        menu.atualizar_estado(gesto_aceite)
+    apresentar_informacoes(fotograma, texto_gesto)
 
-            # Apresentar gesto no ecra
-            cv2.putText(
-                frame,
-                gesture_name,
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1,
-                (0, 255, 0),
-                2
-            )
-            menu.desenhar(frame)
+    cursor = obter_cursor(pontos, menu.ativo)
+    menu.atualizar_cursor(cursor)
+    menu.desenhar(fotograma)
+    if cursor is not None:
+        cv2.circle(fotograma, cursor, 10, (255, 255, 0), 2)
 
-            cv2.imshow("Menu Virtual", frame)
+    return fotograma
 
-            key = cv2.waitKey(1) & 0xFF
 
-            if key == ord("q") or key == 27:
-                break
+def executar_sessao(webcam, detetor, menu):
+    while True:
+        leitura_ok, fotograma = webcam.read()
+        if not leitura_ok:
+            print("Erro ao capturar o fotograma.")
+            break
 
-            if cv2.getWindowProperty(
-                "Menu Virtual", cv2.WND_PROP_VISIBLE
-            ) < 1:
-                break
+        imagem = processar_fotograma(fotograma, detetor, menu)
+        cv2.imshow(NOME_JANELA, imagem)
 
-    finally:
-        detetor.close()
-        cap.release()
-        cv2.destroyAllWindows()
+        tecla = cv2.waitKey(1) & 0xFF
+        if tecla in (ord("q"), TECLA_ESC):
+            break
+        if cv2.getWindowProperty(NOME_JANELA, cv2.WND_PROP_VISIBLE) < 1:
+            break
+
+
+def main():
+    with closing(DetetarGestos()) as detetor:
+        menu = MenuVirtual()
+        with configurar_webcam() as webcam:
+            if webcam is None:
+                return
+
+            try:
+                configurar_janela()
+                executar_sessao(webcam, detetor, menu)
+            finally:
+                cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
